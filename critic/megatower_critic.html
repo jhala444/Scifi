@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Megatower critic</title>
+<style>
+:root{--bg:#f4f5f6;--card:#fff;--ink:#17202a;--mute:#5d6975;--line:#d9dee3;--go:#1f6f54;--bad:#a3372b}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#12161b;--card:#1b2128;--ink:#e7ecf1;--mute:#9aa7b3;--line:#2d3640;--go:#55c39a;--bad:#ef8476}}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:4px 0}
+p{color:var(--mute);margin:4px 0 12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:10px 0}
+label{display:block;font-weight:600;margin-bottom:6px}
+button{font:inherit;font-weight:600;padding:11px 16px;border-radius:10px;border:0;background:var(--go);color:var(--card);width:100%}
+button:disabled{opacity:.45}
+input{max-width:100%}
+table{width:100%;border-collapse:collapse}
+td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:left}
+.fail{color:var(--bad);font-weight:700}.pass{color:var(--go);font-weight:700}
+</style></head><body><main>
+<h1>Megatower critic</h1>
+<p>Two fresh Claude calls see only your painting and the stills, never how they were made. Motion cannot be judged from stills: watch the preview film for that.</p>
+<div class="card"><label for="ref">1. Reference painting</label><input id="ref" type="file" accept="image/*"></div>
+<div class="card"><label for="shots">2. Stills, up to 10 (frame files or screenshots)</label><input id="shots" type="file" accept="image/*" multiple></div>
+<button id="go">Rate the shots</button>
+<div id="out" class="card" hidden></div>
+</main>
+<script>
+const KEYS=[["lighting",85],["composition",75],["colour",75],["materials",75],["near_detail",75],["far_detail",75]];
+const $=id=>document.getElementById(id);
+function shrink(file){return new Promise((ok,no)=>{const img=new Image(),url=URL.createObjectURL(file);
+img.onload=()=>{const k=Math.min(1,900/Math.max(img.width,img.height)),c=document.createElement("canvas");
+c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+URL.revokeObjectURL(url);ok({type:"image",source:{type:"base64",media_type:"image/jpeg",data:c.toDataURL("image/jpeg",.85).split(",")[1]}})};
+img.onerror=()=>no(new Error("Could not read "+file.name));img.src=url})}
+const RUBRIC=`You are a demanding cinematography and VFX critic. The first image is the reference painting. The rest are stills from a 3D film meant to look like a real photograph of that world. You know nothing about how they were made. Score the film 0-100 on: lighting (believable sun, sky fill, shadows, air), composition, colour (against the reference), materials, near_detail, far_detail. 90 means it could pass as live footage; 70 is good but plainly CG. Then give at most 5 fixes, worst first, each with the shot number, severity (P0 broken, P1 clearly visible, P2 polish) and one concrete sentence under 25 words. Reply with JSON only, no markdown: {"scores":{"lighting":0,"composition":0,"colour":0,"materials":0,"near_detail":0,"far_detail":0},"fixes":[{"shot":1,"severity":"P1","fix":""}]}`;
+async function critic(content){
+const r=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"Content-Type":"application/json"},
+body:JSON.stringify({model:"claude-sonnet-4-6",max_tokens:1000,messages:[{role:"user",content}]})});
+const d=await r.json();
+if(!r.ok||!d.content)throw new Error(d.error?.message||"The request failed. Open this file inside claude.ai.");
+const t=d.content.map(b=>b.text||"").join("");
+return JSON.parse(t.slice(t.indexOf("{"),t.lastIndexOf("}")+1))}
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+$("go").onclick=async()=>{
+const out=$("out"),ref=$("ref").files[0];
+const shots=[...$("shots").files].sort((a,b)=>a.name.localeCompare(b.name)).slice(0,10);
+out.hidden=false;
+if(!ref||!shots.length){out.textContent="Choose the painting and at least one still.";return}
+$("go").disabled=true;out.textContent="Two critics are looking. This takes a moment.";
+try{
+const content=[{type:"text",text:"REFERENCE PAINTING"},await shrink(ref)];
+for(let i=0;i<shots.length;i++)content.push({type:"text",text:"SHOT "+(i+1)},await shrink(shots[i]));
+content.push({type:"text",text:RUBRIC});
+const res=await Promise.all([critic(content),critic(content)]);
+out.textContent="";
+const table=el("table"),head=el("tr");["","A","B","Mean","Bar"].forEach(h=>head.append(el("th",h)));table.append(head);
+let pass=true;
+for(const [k,bar] of KEYS){const a=Number(res[0].scores[k]),b=Number(res[1].scores[k]),m=Math.round((a+b)/2),ok=m>=bar;pass=pass&&ok;
+const tr=el("tr");tr.append(el("td",k.replace("_"," ")),el("td",a),el("td",b),el("td",m,ok?"pass":"fail"),el("td",bar));table.append(tr)}
+const fixes=res.flatMap(r=>r.fixes||[]).sort((a,b)=>a.severity.localeCompare(b.severity));
+if(fixes.some(f=>f.severity==="P0"))pass=false;
+out.append(el("p",pass?"Verdict: PASS":"Verdict: NOT YET",pass?"pass":"fail"),table);
+const list=el("ul");const lines=fixes.map(f=>`Shot ${f.shot} [${f.severity}] ${f.fix}`);lines.forEach(l=>list.append(el("li",l)));out.append(el("p","Fix list"),list);
+const copy=el("button","Copy fix list");copy.onclick=()=>navigator.clipboard.writeText(lines.join("\n")).then(()=>copy.textContent="Copied").catch(()=>copy.textContent="Select the list and copy it by hand");out.append(copy);
+}catch(e){out.textContent="Critic failed: "+e.message}
+$("go").disabled=false};
+</script></body></html>
