@@ -1,0 +1,137 @@
+name: Render film
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "stills = 10 full-quality frames to approve, preview = fast draft film, final = full film"
+        type: choice
+        options: [stills, preview, final]
+        default: stills
+
+concurrency:
+  group: render-${{ inputs.mode }}
+
+env:
+  MODE: ${{ inputs.mode }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          mode = os.environ["MODE"]
+          if mode == "stills":
+              jobs = [{"id": f"{i:02d}", "frames": str(i * 96 + 48), "quality": "final"} for i in range(10)]
+          else:
+              # 40 interleaved chunks, 20 at a time: every job gets a mix of cheap and costly shots
+              step, quality = (2, "preview") if mode == "preview" else (1, "final")
+              jobs = [{"id": f"{i:02d}", "frames": f"{i}::40::{step}", "quality": quality} for i in range(40)]
+          print("matrix=" + json.dumps({"include": jobs}))
+          PY
+
+  render:
+    needs: plan
+    name: render ${{ matrix.id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pip
+          key: pip-bpy-5.1.0
+
+      - name: Install Blender 5.1 (the version the scene was tested with)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libx11-6 libxrender1 libxfixes3 libxi6 libxkbcommon0 libxext6 libsm6 libice6 libgl1
+          pip install --no-deps bpy==5.1.0
+          pip install "numpy>=2,<3" zstandard requests
+
+      - name: Restore frames from an earlier attempt
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: frames-${{ env.MODE }}-${{ matrix.id }}
+          path: frames
+
+      - name: Render
+        run: python render.py --frames "${{ matrix.frames }}" --quality ${{ matrix.quality }} --out frames --max-minutes 335
+
+      - name: Save frames (also after a failure, so a re-run resumes)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frames-${{ env.MODE }}-${{ matrix.id }}
+          path: frames/
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 14
+
+  film:
+    needs: render
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: frames-${{ env.MODE }}-*
+          path: frames
+          merge-multiple: true
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          pip install "numpy>=2,<3" pillow
+
+      - name: Critic checks
+        id: checks
+        continue-on-error: true
+        run: python tools/critic_checks.py --frames frames --mode "$MODE" --out out
+
+      - name: Sound and edit
+        if: ${{ env.MODE != 'stills' && steps.checks.outcome == 'success' }}
+        run: |
+          python audio/score.py --out out/sound.wav
+          python tools/assemble.py --frames frames --mode "$MODE" --audio out/sound.wav --out "out/megatower_$MODE.mp4"
+
+      - name: Collect stills
+        if: ${{ env.MODE == 'stills' }}
+        run: cp frames/frame_*.png out/
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: megatower-${{ env.MODE }}
+          path: out/
+          overwrite: true
+          retention-days: 30
+
+      - name: Fail if the checks failed
+        if: ${{ steps.checks.outcome != 'success' }}
+        run: |
+          echo "::error::Frames are missing or broken. Use 'Re-run failed jobs'; finished frames are kept."
+          exit 1
+          
