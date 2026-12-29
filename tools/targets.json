@@ -1,0 +1,10 @@
+{
+  "note": "Colours sampled from the reference painting, placed in the 9:16 frame of shot 1.",
+  "points": {
+    "sky top": [[0.083, 0.152], [134, 151, 167]],
+    "sky middle": [[0.183, 0.340], [161, 174, 182]],
+    "horizon haze": [[0.150, 0.640], [181, 189, 191]],
+    "tower 07 panel": [[0.606, 0.564], [205, 201, 192]],
+    "tower 07 upper slab": [[0.730, 0.170], [232, 225, 217]]
+  }
+}
